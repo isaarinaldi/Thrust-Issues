@@ -30,7 +30,10 @@ from geometry import (
     annulus_geometry,
     hub_ratio_from_continuity,
     calculate_velocity_triangles,
+    outlet_geometry,
 )
+
+from thermo import check_mach
 
 
 import math
@@ -64,6 +67,19 @@ def main(rotor_efficiency_override=None):
     with config_path.open("r", encoding="utf-8") as file:
         config = yaml.safe_load(file)
 
+    # Gioco radiale riferito al diametro interno del condotto
+    tip_clearance_ratio = float(config["tip_clearance_ratio"])
+
+    if (
+        not math.isfinite(tip_clearance_ratio)
+        or not 0 <= tip_clearance_ratio < 0.5
+    ):
+        raise ValueError(
+            "tip_clearance_ratio deve essere compreso tra 0 e 0.5 escluso."
+        )
+
+    # Rapporto tra diametro del rotore e diametro del condotto
+    tip_diameter_fraction = 1 - 2 * tip_clearance_ratio
 
     # Aggiornamento del rendimento durante la convergenza
     if rotor_efficiency_override is not None:
@@ -100,7 +116,7 @@ def main(rotor_efficiency_override=None):
         flow_rate=flow_rate,
         specific_head=specific_head,
         max_tip_diameter=config["max_tip_diameter"],
-        tip_diameter_fraction=config["tip_diameter_fraction"],
+        tip_diameter_fraction=tip_diameter_fraction,
         specific_speed_min=config["specific_speed_min"],
         specific_speed_max=config["specific_speed_max"],
         specific_speed_points=config["specific_speed_points"],
@@ -252,7 +268,74 @@ def main(rotor_efficiency_override=None):
     # Risultati disponibili anche per gli altri moduli, senza cambiare
     # l'esecuzione standalone di python main.py.
 
+    # ==========================================
+    # VERIFICA DEL NUMERO DI MACH LUNGO LA PALA
+    # ==========================================
 
+    mach_results = check_mach(
+        triangles=triangles,
+        speed_of_sound=config["speed_of_sound"],
+        mach_limit=config["max_mach_number"],
+        section_count=config["number_of_sections"],
+    )
+
+    print("\nVERIFICA MACH LUNGO LA PALA")
+    print(f"Numero di sezioni = {mach_results['number_of_sections']}")
+    print(
+        f"Velocità relativa massima = "
+        f"{mach_results['max_relative_speed']:.3f} m/s"
+    )
+    print(
+        f"Velocità assoluta massima = "
+        f"{mach_results['max_absolute_speed']:.3f} m/s"
+    )
+    print(f"Mach relativo massimo = {mach_results['mach_relative']:.4f}")
+    print(f"Mach assoluto massimo = {mach_results['mach_absolute']:.4f}")
+    print(f"Mach massimo = {mach_results['mach_max']:.4f}")
+    print(f"Limite Mach = {mach_results['mach_limit']:.3f}")
+    print(
+        "Verifica Mach = "
+        + ("OK" if mach_results["mach_ok"] else "NON VERIFICATA")
+    )
+
+    # ==========================================
+    # CONTINUITÀ TRA ROTORE E USCITA
+    # ==========================================
+
+    total_area, outlet_velocity, tip_clearance = outlet_geometry(
+        flow_rate=flow_rate,
+        tip_radius=geometry["tip_radius"],
+        tip_clearance_ratio=tip_clearance_ratio,
+    )
+
+    annulus_area = geometry["annulus_area"]
+    flow_rate_rotor = c_m * annulus_area
+    flow_rate_outlet = outlet_velocity * total_area
+
+    outlet_continuity_ok = (
+        math.isclose(
+            flow_rate_rotor, flow_rate,
+            rel_tol=1e-9, abs_tol=1e-12,
+        )
+        and math.isclose(
+            flow_rate_outlet, flow_rate,
+            rel_tol=1e-9, abs_tol=1e-12,
+        )
+    )
+
+    print("\nCONTINUITÀ TRA ROTORE E USCITA")
+    print("Q = Cm × A_anulare = V_uscita × A_totale")
+    print(f"Portata di progetto = {flow_rate:.3f} m³/s")
+    print(f"Cm × A_anulare = {flow_rate_rotor:.3f} m³/s")
+    print(f"V_uscita × A_totale = {flow_rate_outlet:.3f} m³/s")
+    print(f"Area anulare = {annulus_area:.5f} m²")
+    print(f"Area totale di uscita = {total_area:.5f} m²")
+    print(f"Gioco radiale = {tip_clearance * 1000:.2f} mm")
+    print(f"Velocità di uscita calcolata = {outlet_velocity:.3f} m/s")
+    print(
+        "Verifica continuità = "
+        + ("OK" if outlet_continuity_ok else "NON VERIFICATA")
+    )
 
     # ============================================================
     # AIRFOIL DESIGN - NACA 65
@@ -297,6 +380,13 @@ def main(rotor_efficiency_override=None):
         "geometry": geometry,
         "continuity": continuity,
         "triangles": triangles,
+        "mach_results": mach_results,
+        "total_area": total_area,
+        "outlet_velocity": outlet_velocity,
+        "tip_clearance": tip_clearance,
+        "outlet_continuity_ok": outlet_continuity_ok,
+
+        # Risultati Airfoil Design
 
         # Risultati Airfoil Design
         "airfoil_inputs": dati_airfoil,
@@ -728,7 +818,7 @@ def run_main_performance(
     design_losses = {
         "D_tip_m": geometry["tip_diameter"],
         "D_hub_m": geometry["hub_diameter"],
-        "tip_clearance_mm": config["tip_clearance_mm"],
+        "tip_clearance_mm": risultati["tip_clearance"] * 1000.0,
     }
 
     # Allineamento dei nomi delle proprieta dell'aria

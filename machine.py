@@ -5,9 +5,21 @@ from math import sin, radians, pi, ceil
 
 from data.eckert_data import eckert_coefficients
 
-# ==========================================
-# PORTATA E LAVORO SPECIFICO #
-# ==========================================
+
+#===================================================================#
+#===================================================================#
+#
+#              PRELIMINARY DESIGN
+#
+#        Calcoli preliminari
+#        Diagramma di Eckert
+
+#===================================================================#
+#===================================================================#
+
+#===================================================================#
+# 1. PORTATA E LAVORO SPECIFICO #
+#===================================================================#
 
 def operating_point(
     nominal_thrust,
@@ -57,9 +69,9 @@ def operating_point(
     return flow_rate, specific_head, specific_work, rotor_power
 
 
-#===========================================#
-#ECKERT DIAGRAM
-# ==========================================#
+#===================================================================#
+# 2. ECKERT DIAGRAM
+#===================================================================#
 
 def eckert_search(
     flow_rate,
@@ -160,17 +172,18 @@ def eckert_search(
 
     return results
 
-# ==========================================
-# SELEZIONE DELLA PRIMA CONFIGURAZIONE AMMISSIBILE
-# ==========================================
+#===================================================================#
+# 3. SELEZIONE DELLA PRIMA CONFIGURAZIONE AMMISSIBILE
+#===================================================================#
 
 def select_design(results):
     """Seleziona la minima velocità specifica che rispetta il diametro."""
 
-    feasible = [
-        result for result in results
-        if result["diameter_ok"]
-    ]
+    feasible = []
+
+    for result in results:
+        if result["diameter_ok"]:
+            feasible.append(result)
 
     if not feasible:
         raise ValueError(
@@ -182,25 +195,20 @@ def select_design(results):
         key=lambda result: result["specific_speed"],
     ).copy()
 
-
-# ==========================================
-# VELOCITÀ MERIDIANA E CONTINUITÀ
-# ==========================================
+#===================================================================#
+# 4. VELOCITÀ MERIDIANA E CONTINUITÀ
+#===================================================================#
 
 def check_continuity(
     flow_rate,
     phi,
     tip_speed,
     annulus_area,
-    jet_velocity,
 ):
     """Confronta portata richiesta e portata ricavata da Eckert."""
 
     # Velocità meridiana dal coefficiente di portata [m/s]
     c_m_eckert = phi * tip_speed
-
-    # Velocità meridiana necessaria per conservare la portata [m/s]
-    c_m_continuity = flow_rate / annulus_area
 
     # Portata ricavata dalla geometria e dal coefficiente phi [m³/s]
     flow_rate_check = annulus_area * c_m_eckert
@@ -219,37 +227,37 @@ def check_continuity(
 
     return {
         "c_m_eckert": c_m_eckert,
-        "c_m_continuity": c_m_continuity,
         "flow_rate_check": flow_rate_check,
         "flow_rate_deviation": flow_rate_deviation,
         "continuity_ok": continuity_ok,
     }
 
 
-# ============================================================
-# ============================================================
+#===================================================================#
+#===================================================================#
 #
 #              AIRFOIL DESIGN - NACA 65
 #
 #        PROGETTAZIONE AERODINAMICA DELLE PALE
 #        Correlazioni di Lieblein
 #
-# ============================================================
-# ============================================================
+#===================================================================#
+#===================================================================#
 
 
-# ------------------------------------------------------------
+#===================================================================#
 # 1. SCELTA DEL PROFILO E SOLIDITA PRELIMINARE
-# ------------------------------------------------------------
+#===================================================================#
+
 def scelta_profilo(dati):
     profilo = dati["profilo"]
     tmax_c = dati["tmax_c"]
     sigma_prog = dati["sigma_prog"]
     return profilo, tmax_c, sigma_prog
 
-# ------------------------------------------------------------
+#===================================================================#
 # 2. CALCOLO DEL DIFFUSION FACTOR
-# ------------------------------------------------------------
+#===================================================================#
 def calcola_diffusion_factor(dati):
     W1 = dati["W1"]
     W2 = dati["W2"]
@@ -261,9 +269,10 @@ def calcola_diffusion_factor(dati):
     D = 1 - W2 / W1 + delta_Wu / (2 * sigma * W1)
     return D
 
-# ------------------------------------------------------------
+#===================================================================#
 # 3. CALCOLO DELLA CURVATURA INIZIALE
-# ------------------------------------------------------------
+#===================================================================#
+
 def curvatura_iniziale(dati):
     beta1 = dati["beta1"]
     beta2 = dati["beta2"]
@@ -272,9 +281,10 @@ def curvatura_iniziale(dati):
 
     return theta0
 
-# ------------------------------------------------------------
+#===================================================================#
 # 4. INCIDENZA E DEVIAZIONE - LIEBLEIN
-# ------------------------------------------------------------
+#===================================================================#
+
 def calcola_incidenza_lieblein(theta, i0_10, Kti, Ksh, n):
     i_rif = Ksh * Kti * i0_10 + n * theta
 
@@ -285,9 +295,10 @@ def calcola_deviazione_lieblein(theta, delta0_10, m, b, sigma, Kdelta_t):
 
     return delta
 
-# ------------------------------------------------------------
+#===================================================================#
 # 5. CONVERGENZA ITERATIVA DELLA CURVATURA
-# ------------------------------------------------------------
+#===================================================================#
+
 def curvatura_corretta(beta1, beta2, incidenza, deviazione):
     theta1 = beta1 - beta2 - incidenza + deviazione
 
@@ -325,9 +336,11 @@ def convergenza_curvatura(theta1, beta1, beta2,
         theta = theta_nuova
 
     raise ValueError("Convergenza della curvatura non raggiunta")
-# ------------------------------------------------------------
+
+#===================================================================#
 # 6. DIMENSIONAMENTO GEOMETRICO DELLE PALE
-# ------------------------------------------------------------
+#===================================================================#
+
 def dimensionamento_geometrico(rtip, rhub, rm, AR, sigma_prog):
     if not (2 < AR < 2.5):
         raise ValueError("Aspect Ratio fuori dai limiti")
@@ -354,17 +367,19 @@ def dimensionamento_geometrico(rtip, rhub, rm, AR, sigma_prog):
 
     return h, c, sprog, Z, delta_phi, seff, sigma_eff
 
-# ------------------------------------------------------------
+#===================================================================#
 # 7. CALCOLO DELL'ANGOLO DI CALETTAMENTO
-# ------------------------------------------------------------
+#===================================================================#
+
 def calcola_calettamento(beta1, beta2, i_eff, delta_eff):
     gamma = 90 - (beta1 + beta2 - i_eff - delta_eff) / 2
 
     return gamma
 
-# ------------------------------------------------------------
+#===================================================================#
 # 8. VERIFICA AERODINAMICA FINALE
-# ------------------------------------------------------------
+#===================================================================#
+
 def verifica_aerodinamica_finale(D_eff, de_haller, D_max, de_haller_min):
     verifica_D = D_eff <= D_max
     verifica_de_haller = de_haller >= de_haller_min
