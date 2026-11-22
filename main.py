@@ -214,7 +214,6 @@ def main(rotor_efficiency_override=None):
         phi=selected_design["phi"],
         tip_speed=selected_design["tip_speed"],
         annulus_area=geometry["annulus_area"],
-        jet_velocity=config["jet_velocity"],
     )
 
     print("\nGEOMETRIA DEFINITIVA DEL ROTORE")
