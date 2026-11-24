@@ -4,7 +4,7 @@
 
 # Design requirements
 nominal_thrust: 1000.0 #N
-max_tip_diameter: 1.250 #m
+max_tip_diameter: 1250 #m
 
 # Air properties
 air_density: 1.2 #kg/m3

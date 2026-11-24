@@ -6,7 +6,7 @@ modificare la logica del dimensionamento preliminare dei colleghi.
 ## Esecuzione
 
 ```bash
-pip install -r requirements.txt
+pip install -r z_requirements.txt
 python main.py                 # algoritmo preliminare originale
 python run_airfoil_integrated.py  # preliminare + NACA 65
 python -m pytest tests/test_airfoil_integration.py
