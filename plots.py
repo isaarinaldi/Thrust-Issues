@@ -10,15 +10,11 @@ import csv
 from pathlib import Path
 
 import matplotlib.pyplot as plt
-from main import main
-
-risultati = main()
-
-triangles = risultati["triangles"]
-airfoil = risultati["airfoil_result"]
-sezioni = airfoil["sezioni_radiali"]
+from main import run_performance_convergence
 
 PROJECT_DIR = Path(__file__).resolve().parent
+FIGURES_DIR = PROJECT_DIR / "figures"
+FIGURES_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def plot_mach_number(
@@ -125,11 +121,17 @@ def plot_mach_number(
 
 if __name__ == "__main__":
 
-    from main import main
-
-    risultati = main()
+    # Generate all plots using the final converged results.
+    risultati = run_performance_convergence(
+        config_path=PROJECT_DIR / "config.yaml"
+    )
 
     triangles = risultati["triangles"]
+
+    print(
+        "\nGenerating plots from the final converged iteration: "
+        f"{risultati['convergence']['iterations']}"
+    )
 
     sezioni = sorted(
         triangles.values(),
@@ -144,13 +146,17 @@ if __name__ == "__main__":
         for ri in r
     ]
 
-    plt.plot(span, U, marker="o")
-    plt.xlabel("Blade span [%]")
-    plt.ylabel("Peripheral velocity [m/s]")
-    plt.title("Peripheral Velocity Distribution")
-    plt.grid(True)
-    plt.tight_layout()
-    plt.savefig("peripheral_velocity.png", dpi=300)
+    fig, ax = plt.subplots(figsize=(8, 6))
+
+    ax.plot(U, span, marker="o", color="deepskyblue", label="U")
+    ax.set_xlabel("Peripheral velocity [m/s]")
+    ax.set_ylabel("Blade span [%]")
+    ax.set_ylim(0, 100)
+    ax.set_title("Peripheral Velocity Distribution")
+    ax.grid(True)
+
+    fig.tight_layout()
+    fig.savefig(FIGURES_DIR / "peripheral_velocity.png", dpi=300)
 
     # VELOCITY TRIANGLES
 
@@ -163,25 +169,25 @@ if __name__ == "__main__":
         Cu2 = s["c_theta2"]
 
         # Absolute velocities
-        ax.quiver(0, 0, 0, Cm, color="blue",
+        ax.quiver(0, 0, 0, Cm, color="blueviolet",
                   angles="xy", scale_units="xy", scale=1,
                   label="C1")
 
-        ax.quiver(0, 0, Cu2, Cm, color="cyan",
+        ax.quiver(0, 0, Cu2, Cm, color="magenta",
                   angles="xy", scale_units="xy", scale=1,
                   label="C2")
 
         # Peripheral velocity
-        ax.quiver(0, 0, U, 0, color="red",
+        ax.quiver(0, 0, U, 0, color="deepskyblue",
                   angles="xy", scale_units="xy", scale=1,
                   label="U")
 
         # Relative velocities
-        ax.quiver(U, 0, -U, Cm, color="green",
+        ax.quiver(U, 0, -U, Cm, color="limegreen",
                   angles="xy", scale_units="xy", scale=1,
                   label="W1")
 
-        ax.quiver(U, 0, Cu2-U, Cm, color="orange",
+        ax.quiver(U, 0, Cu2-U, Cm, color="darkgreen",
                   angles="xy", scale_units="xy", scale=1,
                   label="W2")
 
@@ -196,7 +202,7 @@ if __name__ == "__main__":
 
     fig.suptitle("Velocity Triangles - Radial Sections")
     fig.tight_layout()
-    fig.savefig("velocity_triangles.png", dpi=300)
+    fig.savefig(FIGURES_DIR / "velocity_triangles.png", dpi=300)
 
     # ABSOLUTE VELOCITY DISTRIBUTION
 
@@ -204,20 +210,28 @@ if __name__ == "__main__":
     c2 = [s["c2"] for s in sezioni]
     c3 = [s["c3"] for s in sezioni]
 
-    fig, ax = plt.subplots(figsize=(8, 5))
+    fig, ax = plt.subplots(figsize=(8, 6))
 
-    ax.plot(span, c1, marker="o", label="C1")
-    ax.plot(span, c2, marker="o", label="C2")
-    ax.plot(span, c3, marker="o", label="C3")
+    ax.plot(c1, span, marker="o", color="blueviolet", label="C1")
+    ax.plot(c2, span, marker="o", color="magenta", label="C2")
+    ax.plot(
+        c3, span,
+        marker="s",
+        markerfacecolor="none",
+        linestyle="--",
+        color="orange",
+        label="C3"
+    )
 
-    ax.set_xlabel("Blade span [%]")
-    ax.set_ylabel("Absolute velocity [m/s]")
+    ax.set_xlabel("Absolute velocity [m/s]")
+    ax.set_ylabel("Blade span [%]")
+    ax.set_ylim(0, 100)
     ax.set_title("Absolute Velocity Distribution")
     ax.grid(True)
     ax.legend()
 
     fig.tight_layout()
-    fig.savefig("absolute_velocity_distribution.png", dpi=300)
+    fig.savefig(FIGURES_DIR / "absolute_velocity_distribution.png", dpi=300)
 
 
     # RELATIVE VELOCITY DISTRIBUTION
@@ -225,19 +239,20 @@ if __name__ == "__main__":
     w1 = [s["w1"] for s in sezioni]
     w2 = [s["w2"] for s in sezioni]
 
-    fig, ax = plt.subplots(figsize=(8, 5))
+    fig, ax = plt.subplots(figsize=(8, 6))
 
-    ax.plot(span, w1, marker="o", label="W1")
-    ax.plot(span, w2, marker="o", label="W2")
+    ax.plot(w1, span, marker="o", color="limegreen", label="W1")
+    ax.plot(w2, span, marker="o", color="darkgreen", label="W2")
 
-    ax.set_xlabel("Blade span [%]")
-    ax.set_ylabel("Relative velocity [m/s]")
+    ax.set_xlabel("Relative velocity [m/s]")
+    ax.set_ylabel("Blade span [%]")
+    ax.set_ylim(0, 100)
     ax.set_title("Relative Velocity Distribution")
     ax.grid(True)
     ax.legend()
 
     fig.tight_layout()
-    fig.savefig("relative_velocity_distribution.png", dpi=300)
+    fig.savefig(FIGURES_DIR / "relative_velocity_distribution.png", dpi=300)
 
     # SPECIFIC EULER WORK DISTRIBUTION
 
@@ -245,17 +260,17 @@ if __name__ == "__main__":
 
     fig, ax = plt.subplots(figsize=(8, 5))
 
-    ax.plot(span, L_euler, marker="o", label="Euler work")
+    ax.plot(L_euler, span, marker="o", label="Euler work")
 
-    ax.set_xlabel("Blade span [%]")
-    ax.set_ylabel("Specific Euler work [J/kg]")
-    ax.set_title("Specific Euler Work Distribution")
-    ax.set_ylim(0, 1.2 * max(L_euler))
+    ax.set_xlabel("Specific Euler work [J/kg]")
+    ax.set_ylabel("Blade span [%]")
+    ax.set_xlim(0, 1.2 * max(L_euler))
+    ax.set_ylim(0, 100)
     ax.grid(True)
     ax.legend()
 
     fig.tight_layout()
-    fig.savefig("euler_work_distribution.png", dpi=300)
+    fig.savefig(FIGURES_DIR / "euler_work_distribution.png", dpi=300)
 
     c_theta2 = [s["c_theta2"] for s in sezioni]
     r_times_ctheta2 = [s["radius"] * s["c_theta2"] for s in sezioni]
@@ -266,14 +281,16 @@ if __name__ == "__main__":
 
     ax.plot(span, r_times_ctheta2, marker="o", label="r * C_theta2")
 
-    ax.set_xlabel("Blade span [%]")
-    ax.set_ylabel("r * C_theta2 [m^2/s]")
-    ax.set_title("Free Vortex Verification")
+    ax.plot(r_times_ctheta2, span, marker="o", label="r * C_theta2")
+
+    ax.set_xlabel("r × C_theta2 [m²/s]")
+    ax.set_ylabel("Blade span [%]")
+    ax.set_ylim(0, 100)
     ax.grid(True)
     ax.legend()
 
     fig.tight_layout()
-    fig.savefig("free_vortex_check.png", dpi=300)
+    fig.savefig(FIGURES_DIR / "free_vortex_check.png", dpi=300)
 
     # SOLIDITY DISTRIBUTION
 
@@ -288,16 +305,16 @@ if __name__ == "__main__":
 
     fig, ax = plt.subplots(figsize=(8, 5))
 
-    ax.plot(span, sigma, marker="o", label="Solidity")
+    ax.plot(sigma, span, marker="o", label="Solidity")
 
-    ax.set_xlabel("Blade span [%]")
-    ax.set_ylabel("Solidity [-]")
-    ax.set_title("Solidity Distribution")
+    ax.set_xlabel("Solidity [-]")
+    ax.set_ylabel("Blade span [%]")
+    ax.set_ylim(0, 100)
     ax.grid(True)
     ax.legend()
 
     fig.tight_layout()
-    fig.savefig("solidity_distribution.png", dpi=300)
+    fig.savefig(FIGURES_DIR / "solidity_distribution.png", dpi=300)
 
     # STAGGER ANGLE DISTRIBUTION
 
@@ -305,16 +322,16 @@ if __name__ == "__main__":
 
     fig, ax = plt.subplots(figsize=(8, 5))
 
-    ax.plot(span, gamma, marker="o", label="Stagger angle")
+    ax.plot(gamma, span, marker="o", label="Stagger angle")
 
-    ax.set_xlabel("Blade span [%]")
-    ax.set_ylabel("Stagger angle [deg]")
-    ax.set_title("Stagger Angle Distribution")
+    ax.set_xlabel("Stagger angle from tangential direction [deg]")
+    ax.set_ylabel("Blade span [%]")
+    ax.set_ylim(0, 100)
     ax.grid(True)
     ax.legend()
 
     fig.tight_layout()
-    fig.savefig("stagger_angle_distribution.png", dpi=300)
+    fig.savefig(FIGURES_DIR / "stagger_angle_distribution.png", dpi=300)
 
     # DIFFUSION FACTOR DISTRIBUTION
 
@@ -323,20 +340,25 @@ if __name__ == "__main__":
 
     fig, ax = plt.subplots(figsize=(8, 5))
 
-    ax.plot(span, D, marker="o", label="Diffusion Factor")
+    ax.plot(D, span, marker="o", label="Diffusion Factor")
 
-    ax.axhline(y=D_max, color="red", linestyle="--",
-               label=f"Design limit = {D_max}")
+    ax.axvline(
+        x=D_max,
+        color="red",
+        linestyle="--",
+        label=f"Design limit = {D_max}"
+    )
 
-    ax.set_xlabel("Blade span [%]")
-    ax.set_ylabel("Diffusion Factor [-]")
+    ax.set_xlabel("Diffusion Factor [-]")
+    ax.set_ylabel("Blade span [%]")
     ax.set_title("Diffusion Factor Distribution")
-    ax.set_ylim(0, 1.2 * max(D_max, max(D)))
+    ax.set_xlim(0, 1.2 * max(D_max, max(D)))
+    ax.set_ylim(0, 100)
     ax.grid(True)
     ax.legend()
 
     fig.tight_layout()
-    fig.savefig("diffusion_factor_distribution.png", dpi=300)
+    fig.savefig(FIGURES_DIR / "diffusion_factor_distribution.png", dpi=300)
 
 
     # INCIDENCE AND DEVIATION DISTRIBUTION
@@ -346,21 +368,17 @@ if __name__ == "__main__":
 
     fig, ax = plt.subplots(figsize=(8, 5))
 
-    ax.plot(span, incidence, marker="o", label="Incidence")
-    ax.plot(span, deviation, marker="s", label="Deviation")
+    ax.plot(incidence, span, marker="o", label="Incidence")
+    ax.plot(deviation, span, marker="s", label="Deviation")
 
-    ax.set_xlabel("Blade span [%]")
-    ax.set_ylabel("Angle [deg]")
-    ax.set_title("Incidence and Deviation Distribution")
+    ax.set_xlabel("Angle [deg]")
+    ax.set_ylabel("Blade span [%]")
+    ax.set_ylim(0, 100)
     ax.grid(True)
     ax.legend()
 
     fig.tight_layout()
-    fig.savefig("incidence_deviation_distribution.png", dpi=300)
-
-    plt.show()
-
-
+    fig.savefig(FIGURES_DIR / "incidence_deviation_distribution.png", dpi=300)
 
     plt.show()
 

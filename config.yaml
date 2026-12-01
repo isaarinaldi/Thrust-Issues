@@ -4,7 +4,7 @@
 
 # Design requirements
 nominal_thrust: 1000.0 #N
-max_tip_diameter: 1250 #m
+max_tip_diameter: 1.200 #m
 
 # Air properties
 air_density: 1.2 #kg/m3
@@ -21,7 +21,7 @@ rotor_efficiency_initial: 0.80
 work_done_factor: 1.0
 
 # Tip clearance / diametro interno del condotto [-]
-tip_clearance_ratio: 0.025
+tip_clearance_ratio: 0.01
 
 # Specific speed search
 specific_speed_min: 3.0

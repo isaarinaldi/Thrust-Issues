@@ -68,7 +68,10 @@ def calculate_overall_performance(
     # 2. Portata massica e Spinta (ISO 13350)
     area_annulus = (math.pi / 4.0) * (d_tip**2 - d_hub**2)
     m_dot = rho * area_annulus * c_m
-    thrust_calc = m_dot * c_m
+
+    outlet_velocity = design["outlet_velocity"]
+
+    thrust_calc = m_dot * outlet_velocity
 
     thrust_ok = bool(thrust_calc >= f_nominal)
     margin_pct = ((thrust_calc - f_nominal) / f_nominal) * 100.0

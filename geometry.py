@@ -296,14 +296,15 @@ def outlet_geometry(flow_rate, tip_radius, tip_clearance_ratio):
 
     tip_diameter = 2 * tip_radius
 
-    # Dtip = Dcondotto * (1 - 2 * rapporto di gioco)
-    duct_diameter = tip_diameter / (1 - 2 * tip_clearance_ratio)
+    # Radial clearance based on the rotor tip diameter
+    tip_clearance = tip_clearance_ratio * tip_diameter
 
-    # Gioco radiale [m]
-    tip_clearance = tip_clearance_ratio * duct_diameter
+    # Internal duct diameter
+    duct_diameter = tip_diameter + 2 * tip_clearance
 
-    # Area totale e velocità media di uscita
-    total_area = math.pi * (duct_diameter / 2)**2
+    total_area = math.pi * (duct_diameter / 2) ** 2
     outlet_velocity = flow_rate / total_area
 
     return total_area, outlet_velocity, tip_clearance
+
+

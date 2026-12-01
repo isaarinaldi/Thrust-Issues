@@ -78,8 +78,9 @@ def main(rotor_efficiency_override=None):
             "tip_clearance_ratio deve essere compreso tra 0 e 0.5 escluso."
         )
 
-    # Rapporto tra diametro del rotore e diametro del condotto
-    tip_diameter_fraction = 1 - 2 * tip_clearance_ratio
+    # Radial tip clearance relative to the rotor tip diameter
+    # Rotor tip diameter / internal duct diameter
+    tip_diameter_fraction = 1 / (1 + 2 * tip_clearance_ratio)
 
     # Aggiornamento del rendimento durante la convergenza
     if rotor_efficiency_override is not None:
@@ -177,27 +178,121 @@ def main(rotor_efficiency_override=None):
     # 5. GEOMETRIA
     # ==========================================
 
-    # Conserviamo il riferimento letto dal diagramma
-    chi_eckert = selected_design["chi"]
+    # ==========================================
+    # 5. FIXED GEOMETRY AND FLOW COEFFICIENT SEARCH
+    # ==========================================
 
-    # Correzione del rapporto hub-to-tip dalla continuità
-    selected_design["chi"] = hub_ratio_from_continuity(
-        flow_rate=flow_rate,
-        tip_diameter=selected_design["tip_diameter"],
-        phi=selected_design["phi"],
-        tip_speed=selected_design["tip_speed"],
-    )
+    # Keep the initial Eckert reference values.
+    initial_flow_rate = flow_rate
+    phi_eckert = selected_design["phi"]
 
-    # Geometria aggiornata con il nuovo chi
+    # Fixed hub-to-tip ratio.
+    selected_design["chi"] = 0.5
+
     geometry = annulus_geometry(
         tip_diameter=selected_design["tip_diameter"],
         chi=selected_design["chi"],
     )
 
-    print("\nVERIFICA DI CONTINUITÀ")
-    print(f"Portata di progetto = {flow_rate:.3f} m³/s")
-    print(f"Chi di riferimento Eckert = {chi_eckert:.4f}")
-    print(f"Chi calcolato per conservare la portata = {selected_design['chi']:.4f}")
+    # The outlet area depends only on the fixed geometry.
+    total_area, _, tip_clearance = outlet_geometry(
+        flow_rate=initial_flow_rate,
+        tip_radius=geometry["tip_radius"],
+        tip_clearance_ratio=tip_clearance_ratio,
+    )
+
+    rho = config["air_density"]
+    ambient_velocity = config["ambient_velocity"]
+    target_thrust = config["nominal_thrust"]
+
+    # Q = phi * flow_factor
+    flow_factor = (
+            selected_design["tip_speed"]
+            * geometry["annulus_area"]
+    )
+
+    def evaluate_phi(phi):
+        q = phi * flow_factor
+        velocity = q / total_area
+        thrust = rho * q * (velocity - ambient_velocity)
+        return q, velocity, thrust
+
+    # Numerical tolerance: accept between target and target + 0.01%.
+    thrust_tolerance = 1e-4
+
+    # Start the search where outlet velocity equals ambient velocity.
+    phi_low = ambient_velocity * total_area / flow_factor
+    phi_high = max(phi_eckert, phi_low + 0.01)
+
+    # Find an upper bound that reaches the target thrust.
+    for _ in range(100):
+        if evaluate_phi(phi_high)[2] >= target_thrust:
+            break
+        phi_high *= 1.1
+    else:
+        raise RuntimeError("Unable to bracket the target thrust.")
+
+    print("\nFLOW COEFFICIENT ITERATION")
+    print(
+        f"{'Step':>5} {'Phi':>9} {'Q [m3/s]':>12} "
+        f"{'Vout [m/s]':>13} {'Thrust [N]':>12}"
+    )
+
+    # Bisection search at fixed diameter and rotational speed.
+    for step in range(1, 101):
+        phi = (phi_low + phi_high) / 2
+
+        flow_rate, outlet_velocity, thrust_calc = evaluate_phi(phi)
+
+        print(
+            f"{step:5d} {phi:9.5f} {flow_rate:12.4f} "
+            f"{outlet_velocity:13.4f} {thrust_calc:12.3f}"
+        )
+
+        if thrust_calc >= target_thrust:
+            phi_high = phi
+
+            if (
+                    (thrust_calc - target_thrust) / target_thrust
+                    <= thrust_tolerance
+            ):
+                break
+        else:
+            phi_low = phi
+    else:
+        raise RuntimeError("Flow coefficient search did not converge.")
+
+    selected_design["phi_eckert"] = phi_eckert
+    selected_design["phi"] = phi
+
+    # Update power using the new flow rate and current specific work.
+    rotor_power = rho * flow_rate * specific_work
+
+    # Specific speed changes with Q even though speed and diameter are fixed.
+    selected_design["specific_speed_reference"] = (
+        selected_design["specific_speed"]
+    )
+    selected_design["specific_speed"] = (
+            selected_design["angular_velocity"]
+            * math.sqrt(flow_rate)
+            / specific_head ** 0.75
+    )
+    psi_calculated = (
+        specific_head / selected_design["tip_speed"]**2
+    )
+
+    print("\nUPDATED OPERATING POINT")
+    print(f"Fixed hub-to-tip ratio = {selected_design['chi']:.3f}")
+    print(f"Eckert reference phi = {phi_eckert:.5f}")
+    print(f"Updated phi = {phi:.5f}")
+    print(f"Head coefficient psi = {psi_calculated:.5f}")
+    print(f"Initial flow rate = {initial_flow_rate:.4f} m3/s")
+    print(f"Updated flow rate = {flow_rate:.4f} m3/s")
+    print(f"Outlet velocity = {outlet_velocity:.4f} m/s")
+    print(f"Calculated thrust = {thrust_calc:.3f} N")
+    print(f"Updated rotor power = {rotor_power / 1000:.3f} kW")
+    print(f"Updated specific speed = "f"{selected_design['specific_speed']:.4f}")
+
 
     # ==========================================
     # 6. DATI DEFINITIVI E VERIFICA DI CONTINUITÀ
@@ -206,7 +301,7 @@ def main(rotor_efficiency_override=None):
     # Velocità meridiana adottata [m/s]
     c_m = selected_design["phi"] * selected_design["tip_speed"]
 
-    # La portata di progetto rimane quella iniziale [m³/s]
+    # Use the updated flow rate from the phi iteration.
     flow_rate_design = flow_rate
 
     continuity = check_continuity(
@@ -1229,6 +1324,7 @@ def run_main_performance(
         "D_tip_m": geometry["tip_diameter"],
         "D_hub_m": geometry["hub_diameter"],
         "c_m_m_s": triangles["Mean"]["c_m"],
+        "outlet_velocity": risultati["outlet_velocity"],
     }
 
     # Adattamento dei parametri generali
@@ -1250,6 +1346,13 @@ def run_main_performance(
 
     print("Spinta calcolata:", round(overall_result["thrust_N"], 2), "N")
     print("Spinta verificata:", overall_result["thrust_verified"])
+
+    margin_pct = (
+        (overall_result["thrust_N"] - config["nominal_thrust"])
+        / config["nominal_thrust"]
+    ) * 100.0
+
+    print(f"Thrust margin: {margin_pct:+.2f}%")
     print("Rendimento globale del fluido:",
           round(overall_result["eta_global"] * 100, 2), "%")
     print("Potenza elettrica:",
