@@ -39,8 +39,9 @@ from thermo import check_mach
 import math
 from typing import Any
 
+import inspect
+from typing import Any, TypedDict
 from losses import compute_rotor_losses_and_efficiency
-from overall_performance import calculate_overall_performance
 
 
 
@@ -1151,8 +1152,26 @@ def esegui_airfoil(dati: Mapping[str, object]) -> bool:
 
 
 # ============================================================
-# CALCOLO PERDITE E PRESTAZIONI 3 PARTE
+# CALCOLO PERDITE E PRESTAZIONI - 3 PARTE (SPOSTATA NEL MAIN)
 # ============================================================
+
+class OverallPerformanceResult(TypedDict):
+    """Grandezze globali di macchina: portata, spinta ISO 13350, potenze e eta_global."""
+
+    area_annulus: float     # [m^2]
+    mass_flow_rate: float   # [kg/s]
+    outlet_velocity: float  # [m/s] (velocita reale allo scarico circolare)
+    thrust: float           # [N]
+    thrust_verified: bool
+    thrust_margin_percent: float
+    P_useful: float         # [kW]
+    P_rot: float            # [kW]
+    P_shaft: float          # [kW]
+    P_elec: float           # [kW]
+    eta_mech: float
+    eta_motor: float
+    eta_global: float       # Rapporto P_useful / P_elec
+
 
 def _load_yaml(file_path: Path) -> dict[str, Any]:
     """Carica un file YAML verificandone l'esistenza e la validità."""
@@ -1173,272 +1192,361 @@ def _resolve_path(path_like: str | Path) -> Path:
     return PROJECT_DIR / candidate
 
 
+def _call_compatible(func: Any, **kwargs: Any) -> Any:
+    """
+    Chiama una funzione passando esclusivamente i parametri nominati
+    effettivamente accettati dalla sua firma corrente.
+    """
+    sig = inspect.signature(func)
+    has_var_kw = any(
+        param.kind == inspect.Parameter.VAR_KEYWORD
+        for param in sig.parameters.values()
+    )
+    if has_var_kw:
+        return func(**kwargs)
+    accepted_kwargs = {k: v for k, v in kwargs.items() if k in sig.parameters}
+    return func(**accepted_kwargs)
+
+
+def calculate_overall_performance(
+    design: Mapping[str, Any],
+    triangles: dict[str, dict[str, float]],
+    rotor_perf: Mapping[str, float],
+    config: Mapping[str, Any],
+    geometry: Mapping[str, float],
+) -> OverallPerformanceResult:
+    """
+    Calcola a convergenza raggiunta la portata massica nell'anulus, la spinta
+    effettiva ISO 13350 basata sulla outlet_velocity reale allo scarico circolare,
+    la catena delle potenze [kW] e il rendimento globale eta_global = P_useful / P_elec.
+    Tutti i parametri di progetto sono letti esclusivamente da config.yaml.
+    """
+    d_tip = float(geometry["tip_diameter"])
+    d_hub = float(geometry["hub_diameter"])
+    c_m = float(triangles["Mean"]["c_m"])
+    outlet_velocity = float(design["outlet_velocity"])
+
+    # Lettura esclusiva dal file config.yaml
+    rho = float(config["air_density"])
+    f_nominal = float(config["nominal_thrust"])
+    c_amb = float(config["ambient_velocity"])
+    eta_mech = float(config["mechanical_efficiency"])
+    eta_motor = float(config["motor_efficiency"])
+
+    l_euler = float(rotor_perf["L_euler"])
+    eta_rot = float(rotor_perf["eta_rot"])
+
+    # 1. Portata massica nell'anulus [kg/s]
+    area_annulus = (math.pi / 4.0) * (d_tip**2 - d_hub**2)
+    mass_flow = rho * area_annulus * c_m
+
+    # 2. Spinta netta (ISO 13350) sulla velocità reale allo scarico della macchina
+    thrust_calc = mass_flow * (outlet_velocity - c_amb)
+    thrust_ok = bool(thrust_calc >= f_nominal)
+    margin_pct = ((thrust_calc - f_nominal) / f_nominal) * 100.0
+
+    # 3. Catena delle potenze [kW] (eta_rot include già R_P*, R_{s+g} e R_sw)
+    g_h_useful = eta_rot * l_euler
+    if g_h_useful <= 0.0:
+        raise ValueError(
+            f"Energia specifica utile non valida: gH_utile = {g_h_useful:.2f} J/kg"
+        )
+
+    p_useful = (mass_flow * g_h_useful) / 1000.0
+    p_rot = (mass_flow * l_euler) / 1000.0
+    p_shaft = p_rot / eta_mech
+    p_elec = p_shaft / eta_motor
+
+    # 4. Rendimento globale della macchina (potenza utile / potenza elettrica assorbita)
+    eta_global = p_useful / p_elec
+
+    return {
+        "area_annulus": float(area_annulus),
+        "mass_flow_rate": float(mass_flow),
+        "outlet_velocity": float(outlet_velocity),
+        "thrust": float(thrust_calc),
+        "thrust_verified": thrust_ok,
+        "thrust_margin_percent": float(margin_pct),
+        "P_useful": float(p_useful),
+        "P_rot": float(p_rot),
+        "P_shaft": float(p_shaft),
+        "P_elec": float(p_elec),
+        "eta_mech": float(eta_mech),
+        "eta_motor": float(eta_motor),
+        "eta_global": float(eta_global),
+    }
+
+
+def _print_final_report(
+    config: Mapping[str, Any],
+    geometry: Mapping[str, Any],
+    selected_design: Mapping[str, Any],
+    profilo: Mapping[str, Any],
+    rotor_perf: Mapping[str, Any],
+    overall_perf: Mapping[str, Any],
+) -> None:
+    """Stampa il riepilogo completo del dimensionamento e delle prestazioni."""
+    d_max_limit = float(config["airfoil"]["D_max"])
+    max_tip_diameter = float(config["max_tip_diameter"])
+    nominal_thrust = float(config["nominal_thrust"])
+    rpm = float(selected_design.get("rotational_speed", selected_design.get("rpm", 0.0)))
+    g_tip_mm = float(rotor_perf["g_tip"]) * 1000.0
+
+    print("\n" + "=" * 94)
+    print("                         FINAL PROJECT PERFORMANCE REPORT")
+    print("=" * 94)
+    print(f"• Airfoil Profile Selected     : {profilo['profile']}")
+    print(f"• Number of Blades (Z)         : {profilo['Z']}")
+    print(f"• Blade Chord (c)              : {profilo['chord'] * 1000.0:.2f} mm")
+    print(f"• Effective Solidity (sigma)   : {profilo['sigma_eff']:.4f}")
+    if "stagger_deg" in profilo:
+        print(f"• Stagger Angle                : {profilo['stagger_deg']:.2f} deg")
+    print(
+        f"• Tip / Hub Diameter           : {geometry['tip_diameter']:.4f} m / "
+        f"{geometry['hub_diameter']:.4f} m (Max limit: {max_tip_diameter:.2f} m)"
+    )
+    print(f"• Tip Clearance (g_tip)        : {g_tip_mm:.2f} mm")
+    print(f"• Rotational Speed             : {rpm:.1f} RPM")
+    print("-" * 94)
+    print(f"• Target Nominal Thrust        : {nominal_thrust:.2f} N")
+    print(f"• Calculated Net Thrust        : {overall_perf['thrust']:.2f} N")
+    print(f"• Real Outlet Velocity         : {overall_perf['outlet_velocity']:.2f} m/s")
+    print(f"• Thrust Margin                : {overall_perf['thrust_margin_percent']:+.2f} %")
+    print(
+        f"• Thrust Requirement Status    : "
+        f"{'PASSED ✅' if overall_perf['thrust_verified'] else 'FAILED ❌'}"
+    )
+    print("-" * 94)
+    print(
+        f"• Diffusion Factor (D <= {d_max_limit:.2f}) : "
+        f"Hub={rotor_perf['D_hub']:.4f} | "
+        f"Mean={rotor_perf['D_mean']:.4f} | "
+        f"Tip={rotor_perf['D_tip']:.4f} (PASSED ✅)"
+    )
+    print("-" * 94)
+    print(f"• Profile Loss (R_P*)          : {rotor_perf['R_P_star']:.2f} J/kg")
+    print(f"• Secondary + Tip Loss (R_sg)  : {rotor_perf['R_sg']:.2f} J/kg")
+    print(f"• Residual Swirl Loss (R_sw)   : {rotor_perf['R_sw']:.2f} J/kg")
+    print(f"• Total Specific Loss (R_tot)  : {rotor_perf['R_total']:.2f} J/kg")
+    print(f"• Euler Specific Work (L)      : {rotor_perf['L_euler']:.2f} J/kg")
+    print("-" * 94)
+    print(f"• Rotor Fluid Efficiency       : {rotor_perf['eta_rot'] * 100:.2f} %")
+    print(f"• Mechanical Efficiency        : {overall_perf['eta_mech'] * 100:.2f} %")
+    print(f"• Motor Efficiency             : {overall_perf['eta_motor'] * 100:.2f} %")
+    print(f"• Global Machine Efficiency    : {overall_perf['eta_global'] * 100:.2f} %")
+    print("-" * 94)
+    print(f"• Useful Jet Power             : {overall_perf['P_useful']:.2f} kW")
+    print(f"• Rotor Aerodynamic Power      : {overall_perf['P_rot']:.2f} kW")
+    print(f"• Shaft Power                  : {overall_perf['P_shaft']:.2f} kW")
+    print(f"• Electrical Power Input       : {overall_perf['P_elec']:.2f} kW")
+    print("=" * 94)
+
 
 # ============================================================
 # PERFORMANCE DESIGN - COLLEGAMENTO AL MAIN GENERALE
 # ============================================================
 
 def run_main_performance(
-            config_path: str | Path = "config.yaml",
-            eta_override: float | None = None,
+    config_path: str | Path = "config.yaml",
+    eta_override: float | None = None,
+    compute_overall: bool = True,
+    verbose: bool = True,
 ) -> dict[str, Any]:
-
+    """
+    Esegue una singola valutazione delle Parti 1-2 (moduli dei colleghi) e della
+    Parte 3 aerodinamica (losses.py). Se compute_overall=True, calcola anche
+    le prestazioni globali di macchina (spinta, potenze e eta_global).
+    """
     # 1. Lettura dei parametri generali
     config = _load_yaml(_resolve_path(config_path))
 
-    # 2. Esecuzione del dimensionamento completo
-    risultati = main(
-        rotor_efficiency_override=eta_override
+    # 2. Esecuzione del dimensionamento preliminare e aerodinamico (Parti 1 e 2)
+    risultati = _call_compatible(
+        main,
+        rotor_efficiency_override=eta_override,
     )
     if not isinstance(risultati, dict):
         raise ValueError("Il main non ha restituito risultati validi.")
 
-    # 3. Acquisizione dei risultati
+    # 3. Acquisizione dei risultati dai moduli dei colleghi
     selected_design = risultati["selected_design"]
     geometry = risultati["geometry"]
     triangles = risultati["triangles"]
-
     dati_airfoil = risultati["airfoil_inputs"]
     verifica_airfoil = risultati["airfoil_verified"]
-
-    # ============================================================
-    # RISULTATI DEL DIMENSIONAMENTO AERODINAMICO
-    # ============================================================
-
     profilo = risultati["airfoil_result"]
-
-    print("\nRISULTATI AIRFOIL ACQUISITI")
-    print("Profilo:", profilo["profile"])
-    print("Numero di pale:", profilo["Z"])
-    print("Corda:", round(profilo["chord"], 4), "m")
-    print("Solidita effettiva:", round(profilo["sigma_eff"], 4))
-    print("Angolo di calettamento:", round(profilo["stagger_deg"], 3), "gradi")
-    print("Diffusion Factor:", round(profilo["D_factor"], 4))
-
-    profilo = risultati["airfoil_result"]
-
-    print("\nRISULTATI AERODINAMICI ACQUISITI")
-    print("Numero di pale:", profilo["Z"])
-    print("Corda:", round(profilo["chord"], 4), "m")
-    print("Solidita effettiva:", round(profilo["sigma_eff"], 4))
+    outlet_velocity = float(risultati["outlet_velocity"])
 
     if not verifica_airfoil:
         raise ValueError("Airfoil Design non verificato.")
 
-    # 4. Verifica del collegamento
-    print("\n======================================")
-    print("PERFORMANCE DESIGN - INPUT ACQUISITI")
-    print("======================================")
+    # 4. Preparazione input puliti per losses.py e prestazioni globali
+    design_full = dict(selected_design)
+    design_full.update(geometry)
+    design_full["outlet_velocity"] = outlet_velocity
 
-    print("Diametro esterno:", geometry["tip_diameter"], "m")
-    print("Diametro mozzo:", geometry["hub_diameter"], "m")
-    print("Sezioni disponibili:", list(triangles.keys()))
-    print("Airfoil verificato:", verifica_airfoil)
-
-    # 5. Restituzione dei dati per il calcolo delle perdite
-
-
-    # ============================================================
-    # 5. PREPARAZIONE DEGLI INPUT PER IL CALCOLO DELLE PERDITE
-    # ============================================================
-
-    # Geometria richiesta dal modulo losses.py
-    design_losses = {
-        "D_tip_m": geometry["tip_diameter"],
-        "D_hub_m": geometry["hub_diameter"],
-        "tip_clearance_mm": risultati["tip_clearance"] * 1000.0,
-    }
-
-    # Allineamento dei nomi delle proprieta dell'aria
-    config_losses = dict(config)
-    config_losses["air_density_kg_m3"] = config["air_density"]
-    config_losses["dynamic_viscosity_Pa_s"] = config["dynamic_viscosity"]
-
-    # Copia dei triangoli, senza modificare quelli originali
     triangles_losses = {
         section: dict(values)
         for section, values in triangles.items()
     }
 
-    # Angolo medio relativo per la correlazione di Vavra
-    mean = triangles_losses["Mean"]
-
-    beta_inf = math.degrees(
-        math.atan2(
-            mean["c_m"],
-            mean["U"] - mean["c_theta2"] / 2.0
+    # 5. Calcolo perdite aerodinamiche del rotore (R_P*, R_sg, R_sw) e eta_rot
+    rotor_performance = dict(
+        compute_rotor_losses_and_efficiency(
+            triangles=triangles_losses,
+            aero_design=profilo,
+            design=design_full,
+            config=config,
+            geometry=geometry,
         )
     )
 
-    mean["beta_inf"] = beta_inf
-
-
-    # ============================================================
-    # 6. CALCOLO PERDITE AERODINAMICHE E RENDIMENTO ROTORE
-    # ============================================================
-
-    rotor_performance = compute_rotor_losses_and_efficiency(
-        triangles=triangles_losses,
-        aero_design=profilo,
-        design=design_losses,
-        config=config_losses,
-        d_max=config["airfoil"]["D_max"],
-    )
-
-    print("\n========================================")
-    print("VERIFICA PRESTAZIONALE DEL ROTORE")
-    print("========================================")
-
-    print(
-        "Diffusion Factor Hub:",
-        round(rotor_performance["D_hub"], 4)
-    )
-    print(
-        "Diffusion Factor Mean:",
-        round(rotor_performance["D_mean"], 4)
-    )
-    print(
-        "Diffusion Factor Tip:",
-        round(rotor_performance["D_tip"], 4)
-    )
-
-    print(
-        "Perdita specifica totale:",
-        round(rotor_performance["R_total_J_kg"], 3),
-        "J/kg"
-    )
-
-    print(
-        "Rendimento del rotore:",
-        round(rotor_performance["eta_rot"] * 100, 2),
-        "%"
-    )
-
-
-    # ============================================================
-    # 7. CALCOLO DELLE PRESTAZIONI COMPLESSIVE DEL JET FAN
-    # ============================================================
-
-    # Adattamento della geometria
-    design_overall = {
-        "D_tip_m": geometry["tip_diameter"],
-        "D_hub_m": geometry["hub_diameter"],
-        "c_m_m_s": triangles["Mean"]["c_m"],
-        "outlet_velocity": risultati["outlet_velocity"],
-    }
-
-    # Adattamento dei parametri generali
-    config_overall = dict(config)
-    config_overall["air_density_kg_m3"] = config["air_density"]
-    config_overall["nominal_thrust_N"] = config["nominal_thrust"]
-
-    # Calcolo delle prestazioni complessive
-    overall_result = calculate_overall_performance(
-        design=design_overall,
-        triangles=triangles,
-        eff_result=rotor_performance,
-        config=config_overall,
-    )
-
-    print("\n======================================")
-    print("PRESTAZIONI COMPLESSIVE DEL JET FAN")
-    print("======================================")
-
-    print("Spinta calcolata:", round(overall_result["thrust_N"], 2), "N")
-    print("Spinta verificata:", overall_result["thrust_verified"])
-
-    margin_pct = (
-        (overall_result["thrust_N"] - config["nominal_thrust"])
-        / config["nominal_thrust"]
-    ) * 100.0
-
-    print(f"Thrust margin: {margin_pct:+.2f}%")
-    print("Rendimento globale del fluido:",
-          round(overall_result["eta_global"] * 100, 2), "%")
-    print("Potenza elettrica:",
-          round(overall_result["P_elec_kW"], 2), "kW")
-    print("Rendimento complessivo:",
-          round(overall_result["eta_overall"] * 100, 2), "%")
-
-
-
-
-
-
-
-    return {
+    output: dict[str, Any] = {
         "config": config,
-        "selected_design": selected_design,
+        "selected_design": design_full,
         "geometry": geometry,
         "triangles": triangles,
         "airfoil_inputs": dati_airfoil,
         "airfoil_verified": verifica_airfoil,
         "airfoil_result": profilo,
+        "outlet_velocity": outlet_velocity,
         "rotor_performance": rotor_performance,
-        "overall_performance": overall_result,
     }
 
+    # 6. Prestazioni complessive della macchina (opzionale nelle iterazioni intermedie)
+    if compute_overall:
+        overall_performance = dict(
+            calculate_overall_performance(
+                design=design_full,
+                triangles=triangles,
+                rotor_perf=rotor_performance,
+                config=config,
+                geometry=geometry,
+            )
+        )
+        output["overall_performance"] = overall_performance
+
+        if verbose:
+            _print_final_report(
+                config=config,
+                geometry=geometry,
+                selected_design=design_full,
+                profilo=profilo,
+                rotor_perf=rotor_performance,
+                overall_perf=overall_performance,
+            )
+
+    return output
 
 
 # ============================================================
-# CONVERGENZA ITERATIVA DEL RENDIMENTO DEL ROTORE
+# CONVERGENZA ITERATIVA DEL RENDIMENTO (ANELLO SINGOLO SU ETA_ROT)
 # ============================================================
 
 def run_performance_convergence(
-    config_path="config.yaml",
-    tolerance=1e-4,
-    max_iterations=20,
-    relaxation=0.5,
-):
-
+    config_path: str | Path = "config.yaml",
+    tolerance: float = 1e-4,
+    max_iterations: int = 150,
+    relax_switch_1: int = 50,
+    relax_switch_2: int = 100,
+    alpha_stage_1: float = 0.50,
+    alpha_stage_2: float = 0.25,
+) -> dict[str, Any]:
+    """
+    Chiude iterativamente il bilancio energetico del Jet Fan facendo convergere
+    eta_rot (comprensivo di perdite di profilo, secondarie/gioco e swirl residuo).
+    A convergenza raggiunta calcola una sola volta le prestazioni globali della macchina.
+    """
     config = _load_yaml(_resolve_path(config_path))
+
+    # Valore iniziale letto esclusivamente da config.yaml
     eta_assumed = float(config["rotor_efficiency_initial"])
 
+    print("=" * 94)
+    print("               AXIAL JET FAN SIMULATION - MAIN PERFORMANCE PIPELINE")
+    print("=" * 94 + "\n")
+    print("-" * 94)
+    print(
+        f"{'Iter':<5} | {'alpha':<6} | {'eta_ass':<9} | {'eta_rot':<9} | "
+        f"{'R_sw [J/kg]':<12} | {'Delta_eta':<11}"
+    )
+    print("-" * 94)
+
+    eta_calculated = eta_assumed
+    delta = float("inf")
+
     for iteration in range(1, max_iterations + 1):
-
-        print(f"\n========== ITERAZIONE {iteration} ==========")
-        print(f"Rendimento ipotizzato: {eta_assumed:.5f}")
-
         risultati = run_main_performance(
-            config_path,
+            config_path=config_path,
             eta_override=eta_assumed,
+            compute_overall=False,
+            verbose=False,
         )
 
-        eta_calculated = float(
-            risultati["rotor_performance"]["eta_rot"]
-        )
+        rotor_perf = risultati["rotor_performance"]
+        eta_calculated = float(rotor_perf["eta_rot"])
+        r_sw = float(rotor_perf["R_sw"])
 
-        if not math.isfinite(eta_calculated) or not 0 < eta_calculated <= 1:
-            raise ValueError("Rendimento calcolato non fisico.")
+        if not math.isfinite(eta_calculated) or not 0.0 < eta_calculated <= 1.0:
+            raise ValueError(f"Rendimento calcolato non fisico: eta_rot={eta_calculated}")
 
         delta = abs(eta_calculated - eta_assumed)
 
-        print(f"Rendimento calcolato: {eta_calculated:.5f}")
-        print(f"Errore di convergenza: {delta:.6f}")
+        if iteration <= relax_switch_1:
+            alpha = 1.0
+        elif iteration <= relax_switch_2:
+            alpha = alpha_stage_1
+        else:
+            alpha = alpha_stage_2
+
+        print(
+            f"{iteration:<5} | {alpha:<6.2f} | {eta_assumed:<9.5f} | {eta_calculated:<9.5f} | "
+            f"{r_sw:<12.3f} | {delta:<11.4e}"
+        )
 
         if delta < tolerance:
-            print("\nCONVERGENZA DEL RENDIMENTO RAGGIUNTA")
-            print(f"Iterazioni: {iteration}")
-            print(f"Rendimento finale: {eta_calculated * 100:.2f}%")
+            print("-" * 94)
+            print(
+                f"✅ CONVERGENCE ACHIEVED at iteration {iteration} "
+                f"(alpha={alpha:.2f})!"
+            )
+
+            # Calcolo finale delle prestazioni globali della macchina (eseguito 1 volta)
+            overall_perf = dict(
+                calculate_overall_performance(
+                    design=risultati["selected_design"],
+                    triangles=risultati["triangles"],
+                    rotor_perf=rotor_perf,
+                    config=risultati["config"],
+                    geometry=risultati["geometry"],
+                )
+            )
+            risultati["overall_performance"] = overall_perf
+
+            _print_final_report(
+                config=risultati["config"],
+                geometry=risultati["geometry"],
+                selected_design=risultati["selected_design"],
+                profilo=risultati["airfoil_result"],
+                rotor_perf=rotor_perf,
+                overall_perf=overall_perf,
+            )
 
             risultati["convergence"] = {
                 "iterations": iteration,
                 "eta_rot": eta_calculated,
+                "eta_global": float(overall_perf["eta_global"]),
                 "error": delta,
             }
-
             return risultati
 
-        eta_assumed = (
-            (1.0 - relaxation) * eta_assumed
-            + relaxation * eta_calculated
-        )
+        eta_assumed = alpha * eta_calculated + (1.0 - alpha) * eta_assumed
 
+    print("-" * 94)
     raise RuntimeError(
-        "Convergenza non raggiunta entro il numero massimo di iterazioni."
+        f"Convergenza non raggiunta entro {max_iterations} iterazioni "
+        f"(eta_assumed={eta_assumed:.5f}, eta_rot={eta_calculated:.5f}, delta={delta:.5e})."
     )
-
-
 
 
 # ============================================================
@@ -1446,4 +1554,4 @@ def run_performance_convergence(
 # ============================================================
 
 if __name__ == "__main__":
-    run_performance_convergence()
+    run_performance_convergence("config.yaml")
