@@ -266,7 +266,9 @@ def main(rotor_efficiency_override=None):
     selected_design["phi_eckert"] = phi_eckert
     selected_design["phi"] = phi
 
-    # Update power using the new flow rate and current specific work.
+    # Aggiorna il punto di progetto con la velocità assiale di uscita trovata.
+    specific_head = (outlet_velocity ** 2 - ambient_velocity ** 2) / 2.0
+    specific_work = specific_head / config["rotor_efficiency_initial"]
     rotor_power = rho * flow_rate * specific_work
 
     # Specific speed changes with Q even though speed and diameter are fixed.
@@ -281,8 +283,10 @@ def main(rotor_efficiency_override=None):
     psi_calculated = (
         specific_head / selected_design["tip_speed"]**2
     )
-
+    selected_design["psi_eckert"] = selected_design["psi"]
+    selected_design["psi"] = psi_calculated
     print("\nUPDATED OPERATING POINT")
+    print(f"Required specific head = {specific_head:.3f} J/kg")
     print(f"Fixed hub-to-tip ratio = {selected_design['chi']:.3f}")
     print(f"Eckert reference phi = {phi_eckert:.5f}")
     print(f"Updated phi = {phi:.5f}")
@@ -1161,6 +1165,8 @@ class OverallPerformanceResult(TypedDict):
     area_annulus: float     # [m^2]
     mass_flow_rate: float   # [kg/s]
     outlet_velocity: float  # [m/s] (velocita reale allo scarico circolare)
+    thrust_outlet: float    # [N] spinta ricavata da Q / A_outlet
+    c_jet_eff: float        # [m/s] velocità assiale dal bilancio energetico
     thrust: float           # [N]
     thrust_verified: bool
     thrust_margin_percent: float
@@ -1240,17 +1246,20 @@ def calculate_overall_performance(
     area_annulus = (math.pi / 4.0) * (d_tip**2 - d_hub**2)
     mass_flow = rho * area_annulus * c_m
 
-    # 2. Spinta netta (ISO 13350) sulla velocità reale allo scarico della macchina
-    thrust_calc = mass_flow * (outlet_velocity - c_amb)
-    thrust_ok = bool(thrust_calc >= f_nominal)
-    margin_pct = ((thrust_calc - f_nominal) / f_nominal) * 100.0
+    # Spinta dalla velocità assiale di uscita calcolata come Q / A_outlet
+    thrust_outlet = mass_flow * (outlet_velocity - c_amb)
 
-    # 3. Catena delle potenze [kW] (eta_rot include già R_P*, R_{s+g} e R_sw)
+    # Energia utile al getto assiale, già al netto delle perdite modellate
     g_h_useful = eta_rot * l_euler
     if g_h_useful <= 0.0:
-        raise ValueError(
-            f"Energia specifica utile non valida: gH_utile = {g_h_useful:.2f} J/kg"
-        )
+        raise ValueError(f"Energia specifica utile non valida: {g_h_useful:.2f} J/kg")
+
+    # Velocità e spinta ricavate dal bilancio energetico
+    c_jet_eff = math.sqrt(c_amb ** 2 + 2.0 * g_h_useful)
+    thrust_eff = mass_flow * (c_jet_eff - c_amb)
+
+    thrust_ok = thrust_eff >= f_nominal
+    margin_pct = (thrust_eff - f_nominal) / f_nominal * 100.0
 
     p_useful = (mass_flow * g_h_useful) / 1000.0
     p_rot = (mass_flow * l_euler) / 1000.0
@@ -1264,7 +1273,9 @@ def calculate_overall_performance(
         "area_annulus": float(area_annulus),
         "mass_flow_rate": float(mass_flow),
         "outlet_velocity": float(outlet_velocity),
-        "thrust": float(thrust_calc),
+        "thrust_outlet": thrust_outlet,
+        "c_jet_eff": c_jet_eff,
+        "thrust": thrust_eff,
         "thrust_verified": thrust_ok,
         "thrust_margin_percent": float(margin_pct),
         "P_useful": float(p_useful),
@@ -1309,9 +1320,11 @@ def _print_final_report(
     print(f"• Rotational Speed             : {rpm:.1f} RPM")
     print("-" * 94)
     print(f"• Target Nominal Thrust        : {nominal_thrust:.2f} N")
-    print(f"• Calculated Net Thrust        : {overall_perf['thrust']:.2f} N")
-    print(f"• Real Outlet Velocity         : {overall_perf['outlet_velocity']:.2f} m/s")
-    print(f"• Thrust Margin                : {overall_perf['thrust_margin_percent']:+.2f} %")
+    print(f"• Outlet axial velocity (Q/A)  : {overall_perf['outlet_velocity']:.3f} m/s")
+    print(f"• Thrust from outlet velocity  : {overall_perf['thrust_outlet']:.2f} N")
+    print(f"• Jet velocity from energy     : {overall_perf['c_jet_eff']:.3f} m/s")
+    print(f"• Thrust from energy balance   : {overall_perf['thrust']:.2f} N")
+    print(f"• Thrust margin                : {overall_perf['thrust_margin_percent']:+.3f} %")
     print(
         f"• Thrust Requirement Status    : "
         f"{'PASSED ✅' if overall_perf['thrust_verified'] else 'FAILED ❌'}"
