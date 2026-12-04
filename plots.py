@@ -1241,3 +1241,83 @@ if __name__ == "__main__":
     )
 
     plt.show()
+
+    """Figura 4. Eseguire direttamente oppure importare traccia_eckert nel main."""
+    from pathlib import Path
+
+    import matplotlib.pyplot as plt
+    import numpy as np
+    from matplotlib.ticker import FuncFormatter
+
+
+    def traccia_eckert(results):
+        """Usa i risultati della ricerca di Eckert, con diametri espressi in metri."""
+        dati = sorted(results, key=lambda row: row["specific_speed"])
+        omega = np.array([row["specific_speed"] for row in dati])
+        diametri = 1000 * np.array([row["tip_diameter"] for row in dati])
+        limite = 1000 * dati[0]["tip_diameter_limit"]
+        ammissibili = np.flatnonzero(diametri <= limite)
+        if not ammissibili.size:
+            raise ValueError("Nessuna configurazione rispetta il limite di diametro.")
+        i = ammissibili[0]
+        blu, verde, rosso = "#21558B", "#00745D", "#B8422D"
+        fig, assi = plt.subplots(1, 2, figsize=(11, 4.7), width_ratios=[1.25, 1])
+        fig.subplots_adjust(left=.088, right=.98, bottom=.20, top=.86, wspace=.24)
+        for ax in assi:
+            ax.plot(omega, diametri, color=blu, lw=2, marker="o",
+                    ms=3 if ax is assi[0] else 6, zorder=3)
+            ax.axhline(limite, color=rosso, lw=1.7, ls="--")
+            ax.scatter(omega[i], diametri[i], s=110, color=verde,
+                       edgecolor="white", linewidth=1.5, zorder=5)
+            ax.set_xlabel(r"Velocità specifica $\Omega_s$ [–]", fontsize=12, labelpad=8)
+            ax.grid(axis="y", color="#DFE5EB")
+            ax.spines[["top", "right"]].set_visible(False)
+            ax.spines[["bottom", "left"]].set_color("#94A3B1")
+            ax.tick_params(labelsize=11, length=0, pad=6)
+            ax.ticklabel_format(useOffset=False, style="plain", axis="y")
+        curva, dettaglio = assi
+        curva.set_ylabel(r"Diametro di punta $D_{\mathrm{tip}}$ [mm]", fontsize=12)
+        curva.set_title("Intervallo esaminato", loc="left", fontsize=14, pad=12)
+        curva.set_xticks(np.linspace(omega[0], omega[-1], 5))
+        curva.xaxis.set_major_formatter(FuncFormatter(lambda x, _: f"{x:g}".replace(".", ",")))
+        curva.margins(y=.10, x=.035)
+        curva.text(.04, limite + .035 * np.ptp(diametri),
+                   f"Limite: {limite:.1f} mm".replace(".", ","), color=rosso,
+                   transform=curva.get_yaxis_transform(), fontsize=11, weight="bold")
+        dettaglio.set_title("Dettaglio del vincolo geometrico", loc="left", fontsize=14, pad=12)
+        estremi = slice(max(0, i - 2), i + 3)
+        x = omega[estremi]
+        y = np.append(diametri[estremi], limite)
+        dettaglio.set_xticks(x)
+        dettaglio.xaxis.set_major_formatter(FuncFormatter(lambda x, _: f"{x:.2f}".replace(".", ",")))
+        dettaglio.set_xlim(x.min() - .08 * np.ptp(x), x.max() + .08 * np.ptp(x))
+        dettaglio.set_ylim(y.min() - .1 * np.ptp(y), y.max() + .1 * np.ptp(y))
+        dettaglio.annotate(f"Ωₛ = {omega[i]:.2f}\n{diametri[i]:.1f} mm".replace(".", ","),
+                           (omega[i], diametri[i]), xytext=(20, 35), textcoords="offset points",
+                           color=verde, weight="bold", fontsize=11,
+                           arrowprops=dict(arrowstyle="-", color=verde, shrinkB=6))
+        percorso = Path(__file__).with_name("Figura_4_Eckert.png")
+        fig.savefig(percorso, dpi=320, facecolor="white", bbox_inches="tight", pad_inches=.16)
+        print(percorso)
+        plt.show()
+
+
+    if __name__ == "__main__":
+        # Diametri in millimetri trascritti dalla tabella di progetto.
+        diametri_mm = [
+            1590.7, 1574.9, 1559.9, 1545.5, 1531.8, 1518.7, 1506.2, 1494.4, 1483.1, 1472.3,
+            1462.2, 1450.7, 1439.6, 1429.1, 1419.0, 1409.4, 1400.3, 1391.5, 1383.2, 1375.2,
+            1367.7, 1360.6, 1353.8, 1347.5, 1341.5, 1335.9, 1330.6, 1325.7, 1321.2, 1317.0,
+            1313.2, 1307.5, 1302.1, 1297.0, 1292.2, 1287.7, 1283.5, 1279.6, 1275.9, 1272.6,
+            1269.5, 1265.7, 1262.2, 1259.0, 1256.0, 1253.2, 1250.7, 1248.5, 1246.5, 1244.8,
+            1243.4, 1238.8, 1234.5, 1230.3, 1226.3, 1222.5, 1218.9, 1215.5, 1212.2, 1209.1,
+            1206.2, 1204.1, 1202.2, 1200.4, 1198.9, 1197.5, 1196.4, 1195.4, 1194.7, 1194.1,
+            1193.7, 1190.8, 1188.0, 1185.3, 1182.8, 1180.4, 1178.2, 1176.1, 1174.2, 1172.3,
+            1170.7,
+        ]
+        risultati = [
+            {"specific_speed": 3 + j * 0.05, "tip_diameter": d / 1000,
+             "tip_diameter_limit": 1.1765}
+            for j, d in enumerate(diametri_mm)
+        ]
+        traccia_eckert(risultati)
