@@ -1309,6 +1309,9 @@ def _print_final_report(
     print(f"• Airfoil Profile Selected     : {profilo['profile']}")
     print(f"• Number of Blades (Z)         : {profilo['Z']}")
     print(f"• Blade Chord (c)              : {profilo['chord'] * 1000.0:.2f} mm")
+
+    print(f"• Aerodynamic Center (x_AC)    : {0.25 * profilo['chord'] * 1000.0:.2f} mm from LE")
+
     print(f"• Effective Solidity (sigma)   : {profilo['sigma_eff']:.4f}")
     if "stagger_deg" in profilo:
         print(f"• Stagger Angle                : {profilo['stagger_deg']:.2f} deg")

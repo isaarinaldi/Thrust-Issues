@@ -14,6 +14,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.patches import Polygon
 from main import run_performance_convergence
+from scipy.interpolate import PchipInterpolator
 
 PROJECT_DIR = Path(__file__).resolve().parent
 FIGURES_DIR = PROJECT_DIR / "figures"
@@ -958,6 +959,113 @@ def plot_spanwise_losses_and_loading(risultati, output_path=None):
     fig.savefig(output_path, dpi=300)
 
 
+def plot_airfoil_mean(risultati):
+
+    airfoil = risultati["airfoil_result"]
+    mean = airfoil["sezioni_radiali"]["Mean"]
+
+    # Parametri geometrici convergenti
+    c = float(airfoil["chord"]) * 1000
+    theta = np.radians(mean["curvatura_deg"])
+    t_c = risultati["config"]["airfoil"]["tmax_c"]
+
+    # Design lift coefficient:
+    # equivalenza geometrica con arco circolare
+    Cl0 = np.tan(theta / 4) / 0.1103
+
+    # Distribuzione di semispessore NACA 65-010
+    # Fonte: NACA Report 1368, Table I
+    x_data = np.array([
+        0, 0.5, 0.75, 1.25, 2.5, 5, 7.5,
+        10, 15, 20, 25, 30, 35, 40, 45,
+        50, 55, 60, 65, 70, 75, 80, 85,
+        90, 95, 100
+    ]) / 100
+
+    t_data = np.array([
+        0, 0.772, 0.932, 1.169, 1.574,
+        2.177, 2.647, 3.040, 3.666,
+        4.143, 4.503, 4.760, 4.924,
+        4.996, 4.963, 4.812, 4.530,
+        4.146, 3.682, 3.156, 2.584,
+        1.987, 1.385, 0.810, 0.306, 0
+    ]) / 100
+
+    # Discretizzazione della corda
+    x = (1 - np.cos(np.linspace(0, np.pi, 500))) / 2
+
+    # Interpolazione dello spessore
+    interp = PchipInterpolator(np.sqrt(x_data), t_data)
+    yt = interp(np.sqrt(x))
+    yt = yt * t_c / (2 * np.max(yt))
+
+    # Linea media NACA a = 1
+    yc = np.zeros_like(x)
+    slope = np.zeros_like(x)
+
+    xi = x[1:-1]
+
+    yc[1:-1] = -Cl0 / (4 * np.pi) * (
+        xi * np.log(xi)
+        + (1 - xi) * np.log(1 - xi)
+    )
+
+    slope[1:-1] = Cl0 / (4 * np.pi) * (
+        np.log(1 - xi) - np.log(xi)
+    )
+
+    phi = np.arctan(slope)
+
+    # Coordinate delle superfici
+    xu = c * (x - yt * np.sin(phi))
+    yu = c * (yc + yt * np.cos(phi))
+
+    xl = c * (x + yt * np.sin(phi))
+    yl = c * (yc - yt * np.cos(phi))
+
+    # Rappresentazione grafica
+    fig, ax = plt.subplots(figsize=(11, 4))
+
+    ax.plot(xu, yu, linewidth=2, label="Upper surface")
+    ax.plot(xl, yl, linewidth=2, label="Lower surface")
+
+    ax.plot(
+        x * c, yc * c,
+        "--", linewidth=1.5,
+        label="Camber line"
+    )
+
+    ax.plot(
+        [0, c], [0, 0],
+        "k:", label="Chord line"
+    )
+
+    ax.set_title(
+        "NACA 65 Airfoil - Mean Section\n"
+        f"Chord = {c:.2f} mm | "
+        f"Camber = {np.degrees(theta):.3f} deg"
+    )
+
+    ax.set_xlabel("x [mm]")
+    ax.set_ylabel("y [mm]")
+    ax.set_aspect("equal")
+    ax.grid(True, alpha=0.3)
+    ax.legend(loc="upper right")
+
+    fig.tight_layout()
+
+    fig.savefig(
+        FIGURES_DIR / "airfoil_mean_section.png",
+        dpi=300,
+        bbox_inches="tight"
+    )
+
+    fig.savefig(
+        FIGURES_DIR / "airfoil_mean_section.svg",
+        bbox_inches="tight"
+    )
+
+
 if __name__ == "__main__":
 
     # Generate all plots using the final converged results.
@@ -1239,5 +1347,7 @@ if __name__ == "__main__":
         risultati=risultati,
         output_path=FIGURES_DIR / "spanwise_losses_and_loading.png",
     )
+
+    plot_airfoil_mean(risultati)
 
     plt.show()
