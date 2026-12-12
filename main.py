@@ -43,6 +43,11 @@ import inspect
 from typing import Any, TypedDict
 from losses import compute_rotor_losses_and_efficiency
 
+from solidity_optimization import (
+    ConfigurazioneEsclusa,
+    ottimizza_solidita
+)
+
 
 
 
@@ -57,16 +62,16 @@ DATA_DIR = PROJECT_DIR / "data"
 
 
 
-def main(rotor_efficiency_override=None):
+def main(rotor_efficiency_override=None, *, config=None, solo_input=False):
 
     # ==========================================
     # 1. LETTURA INPUT
     # ==========================================
 
-    config_path = Path(__file__).resolve().parent / "config.yaml"
-
-    with config_path.open("r", encoding="utf-8") as file:
-        config = yaml.safe_load(file)
+    if config is None:
+        config = _load_yaml(PROJECT_DIR / "config.yaml")
+    else:
+        config = dict(config)
 
     # Gioco radiale riferito al diametro interno del condotto
     tip_clearance_ratio = float(config["tip_clearance_ratio"])
@@ -460,6 +465,9 @@ def main(rotor_efficiency_override=None):
 
     # Progettazione del profilo alare
     print("\nPROGETTAZIONE DEL PROFILO ALARE NACA 65")
+
+    if solo_input:
+        return dati_airfoil
 
     risultato_airfoil = esegui_airfoil(dati_airfoil)
     verifica_airfoil = bool(risultato_airfoil)
@@ -1031,120 +1039,23 @@ def airfoil_design_main(
         ),
     }
 
-
     # ==========================================
-    # CICLO AUTOMATICO DELLA SOLIDITA
+    # VERIFICA DELLA CONFIGURAZIONE CANDIDATA
     # ==========================================
 
-    sigma_iniziale = float(dati_base["sigma_prog"])
-    sigma_step = float(dati_base["sigma_step"])
-    sigma_max = float(dati_base["sigma_max"])
-    max_iter_sigma = int(dati_base["max_iter_sigma"])
+    risultato = progetta(dati_base, tabelle)
 
-    # Dominio comune delle tabelle di Lieblein
-    nomi_tabelle = ("i0", "n", "delta0")
+    if not risultato:
+        raise ConfigurazioneEsclusa(
+            "Vincoli aerodinamici o solidita locale"
+        )
 
-    sigma_min_tab = max(
-        min(p[1] for p in tabelle[nome])
-        for nome in nomi_tabelle
+    risultato["sigma_min_tab"] = max(
+        min(p[1] for p in tabelle[k])
+        for k in ("i0", "n", "delta0")
     )
 
-    sigma_max_tab = min(
-        max(p[1] for p in tabelle[nome])
-        for nome in nomi_tabelle
-    )
-
-    # Verifica degli input
-    if sigma_step <= 0:
-        raise ValueError("sigma_step deve essere positivo")
-
-    if not 0.25 <= sigma_iniziale <= sigma_max_tab:
-        raise ValueError(
-            f"Solidita iniziale fuori dal dominio "
-            f"[{sigma_min_tab}, {sigma_max_tab}]"
-        )
-
-    if not sigma_iniziale <= sigma_max <= sigma_max_tab:
-        raise ValueError(
-            f"sigma_max non valido. "
-            f"Dominio massimo: {sigma_max_tab}"
-        )
-
-    # Verifica del dominio angolare per m e b
-    angoli_mb = [
-        float(r["alpha_deg"])
-        for r in tabelle["deviazione"]
-    ]
-
-    beta1 = float(dati_base["beta1"])
-
-    if not min(angoli_mb) <= beta1 <= max(angoli_mb):
-        raise ValueError(
-            f"Angolo beta1={beta1:.2f} fuori "
-            "dal dominio della tabella m,b"
-        )
-
-    # Numero di tentativi necessario
-    n_necessari = (
-        math.floor(
-            (sigma_max - sigma_iniziale) / sigma_step
-            + 1e-9
-        ) + 1
-    )
-
-    if max_iter_sigma < n_necessari:
-        raise ValueError(
-            f"max_iter_sigma insufficiente: "
-            f"servono {n_necessari} tentativi"
-        )
-
-    # Ricerca della prima soluzione ammissibile
-    for tentativo in range(n_necessari):
-
-        sigma = round(
-            sigma_iniziale + tentativo * sigma_step, 6
-        )
-
-        dati_tentativo = dict(dati_base)
-        dati_tentativo["sigma_prog"] = sigma
-
-        print(
-            f"\nTentativo {tentativo + 1}: "
-            f"solidita = {sigma:.4f}"
-        )
-
-        try:
-            risultato = progetta(
-                dati_tentativo, tabelle
-            )
-
-        except ValueError as errore:
-            # Solo la mancata convergenza della
-            # curvatura consente un nuovo tentativo.
-            if (
-                "Convergenza della curvatura non raggiunta"
-                in str(errore)
-            ):
-                print(f"Tentativo scartato: {errore}")
-                continue
-
-            # Altri errori richiedono correzione.
-            raise
-
-        if risultato:
-            print(
-                f"\nSOLUZIONE TROVATA "
-                f"con sigma = {sigma:.4f}"
-            )
-            return risultato
-
-        print("Tentativo scartato: vincoli non soddisfatti")
-
-    raise ValueError(
-        "Nessuna soluzione aerodinamicamente "
-        "ammissibile nell'intervallo di solidita "
-        f"[{sigma_iniziale}, {sigma_max}]."
-    )
+    return risultato
 
 
 
@@ -1367,20 +1278,33 @@ def run_main_performance(
     eta_override: float | None = None,
     compute_overall: bool = True,
     verbose: bool = True,
+    sigma_prog: float | None = None,
 ) -> dict[str, Any]:
-    """
-    Esegue una singola valutazione delle Parti 1-2 (moduli dei colleghi) e della
-    Parte 3 aerodinamica (losses.py). Se compute_overall=True, calcola anche
-    le prestazioni globali di macchina (spinta, potenze e eta_global).
-    """
-    # 1. Lettura dei parametri generali
+
+    # Lettura dei parametri generali
     config = _load_yaml(_resolve_path(config_path))
 
-    # 2. Esecuzione del dimensionamento preliminare e aerodinamico (Parti 1 e 2)
+    # Solidita proposta dall'ottimizzatore
+    if sigma_prog is not None:
+        config["airfoil"]["sigma_prog"] = sigma_prog
+
+    # Dimensionamento preliminare e aerodinamico
     risultati = _call_compatible(
         main,
         rotor_efficiency_override=eta_override,
+        config=config
     )
+
+    # Verifica dei vincoli
+    if risultati and not risultati["mach_results"]["mach_ok"]:
+        raise ConfigurazioneEsclusa(
+            "Mach oltre il limite"
+        )
+
+    if risultati and not risultati["outlet_continuity_ok"]:
+        raise ConfigurazioneEsclusa(
+            "Continuita non verificata"
+        )
     if not isinstance(risultati, dict):
         raise ValueError("Il main non ha restituito risultati validi.")
 
@@ -1460,13 +1384,78 @@ def run_main_performance(
 # ============================================================
 
 def run_performance_convergence(
+    config_path="config.yaml",
+    *args,
+    solo_tabelle=False,
+    **kwargs
+):
+
+    # Lettura configurazione
+    config = _load_yaml(_resolve_path(config_path))
+
+    # Dimensionamento preliminare
+    dati = main(config=config, solo_input=True)
+
+    if dati is None:
+        raise ValueError(
+            "Nessuna geometria preliminare ammissibile"
+        )
+
+    # Simulazione della singola configurazione
+    def simula(sigma):
+        return _convergi(
+            config_path,
+            *args,
+            sigma_prog=sigma,
+            **kwargs
+        )
+
+    # Ottimizzazione della solidita
+    best, righe = ottimizza_solidita(
+        dati,
+        simula,
+        solo_tabelle=solo_tabelle
+    )
+
+    # Simulazione definitiva
+    finale = simula(best["sigma_prog"])
+
+    # Controllo di coerenza
+    if finale["airfoil_result"]["Z"] != best["Z"] or not math.isclose(
+        finale["rotor_performance"]["R_total"],
+        best["R_total"],
+        rel_tol=1e-8
+    ):
+        raise RuntimeError(
+            "Il risultato finale non corrisponde al minimo"
+        )
+
+    finale["ottimizzazione"] = righe
+
+    print(
+        f"\nSolidita preliminare: {best['sigma_prog']:.4f} | "
+        f"effettiva: {best['sigma_eff']:.4f}"
+    )
+
+    if best["extra"]:
+        print(
+            "Lieblein - sezioni in estrapolazione:",
+            ", ".join(best["extra"])
+        )
+
+    return finale
+
+
+def _convergi(
     config_path: str | Path = "config.yaml",
-    tolerance: float = 1e-4,
+    tolerance: float = 1e-9,
     max_iterations: int = 150,
     relax_switch_1: int = 50,
     relax_switch_2: int = 100,
     alpha_stage_1: float = 0.50,
     alpha_stage_2: float = 0.25,
+    *,
+    sigma_prog: float,
 ) -> dict[str, Any]:
     """
     Chiude iterativamente il bilancio energetico del Jet Fan facendo convergere
@@ -1497,6 +1486,7 @@ def run_performance_convergence(
             eta_override=eta_assumed,
             compute_overall=False,
             verbose=False,
+            sigma_prog=sigma_prog,
         )
 
         rotor_perf = risultati["rotor_performance"]
