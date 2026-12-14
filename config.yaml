@@ -37,8 +37,12 @@ number_of_sections: 21
 #===================================================================#
 # RENDIMENTI ELETTROMECCANICI (Ipotesi di Progetto)
 #===================================================================#
-mechanical_efficiency: 0.95    # Rendimento meccanico per attriti sui cuscinetti (95%)
-motor_efficiency: 0.90         # Rendimento elettrico/magnetico del motore (90%)
+mechanical_efficiency: 0.99
+motor_efficiency: 0.93
+inverter_efficiency: 0.98
+# Coefficiente di perdita imbocco + reti (in/out) + silenziatori cilindrici (L_tot = 2*D_duct)
+# Ref: Idelchik Diagr. 3-4 (0.03) + Idelchik Diagr. 8-6 (0.07) + ASHRAE/Bleier (0.07)
+inlet_silencer_loss_coeff: 0.17
 
 #===================================================================#
 # AIRFOIL DESIGN - NACA 65

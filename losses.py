@@ -1,5 +1,6 @@
 """
-Modulo per l'analisi delle perdite aerodinamiche e del rendimento fluido del rotore
+Modulo per l'analisi delle perdite aerodinamiche della schiera palare e dei
+componenti di condotto (espansione post-mozzo, imbocco, reti e silenziatori)
 del Jet Fan assiale.
 
 INDICE DELLE SEZIONI E DELLE FUNZIONI:
@@ -17,11 +18,13 @@ INDICE DELLE SEZIONI E DELLE FUNZIONI:
   - SEZIONE 3: Perdite Secondarie/Gioco Y_{s+g} (Vavra) e Aggregazione Coefficienti Y
       * 3.1 compute_Y_s_plus_g
       * 3.2 compute_all_Y_loss_coefficients
-  - SEZIONE 4: Bilancio Energetico (R_P*, R_{s+g}, R_sw) e Rendimento Rotore (eta_rot)
+  - SEZIONE 4: Bilancio Energetico (R_P*, R_{s+g}, R_sw, R_exp, R_in_sil) e Rendimenti
       * 4.1 compute_profile_energy_losses
       * 4.2 apply_reynolds_correction
       * 4.3 compute_residual_swirl_loss
-      * 4.4 calculate_rotor_efficiency
+      * 4.4 compute_jet_expansion_loss
+      * 4.5 compute_inlet_silencer_loss
+      * 4.6 calculate_rotor_efficiency
   - SEZIONE 5: Orchestratore Principale del Modulo
       * compute_rotor_losses_and_efficiency
 """
@@ -53,7 +56,7 @@ class YLossCoefficients(TypedDict):
 
 
 class RotorEnergyAndEfficiencyResult(TypedDict):
-    """Perdite energetiche specifiche [J/kg] (incluso swirl) e rendimento del rotore."""
+    """Perdite energetiche specifiche [J/kg] e rendimenti fluidodinamici."""
 
     R_P_hub: float
     R_P_mean: float
@@ -64,16 +67,19 @@ class RotorEnergyAndEfficiencyResult(TypedDict):
     R_P_star: float
     R_sg: float
     R_sw: float
+    R_exp: float
+    R_in_sil: float
     R_total: float
     L_euler: float
-    eta_rot: float  # Comprensivo di R_P*, R_{s+g} e R_sw
+    eta_blade: float  # Rendimento aerodinamico della sola schiera palare (R_P* + R_sg)
+    eta_rot: float    # Rendimento fluidodinamico dell'unità completa (su cui converge il main)
 
 
 class RotorLossesAndEfficiencyResult(
     YLossCoefficients,
     RotorEnergyAndEfficiencyResult,
 ):
-    """Dizionario unificato con coefficienti Y, controlli D(r), energie R e eta_rot."""
+    """Dizionario unificato con coefficienti Y, controlli D(r), energie R e rendimenti."""
 
 
 # =============================================================================
@@ -331,7 +337,7 @@ def compute_all_Y_loss_coefficients(
 
 
 # =============================================================================
-# SEZIONE 4: Bilancio Energetico (R_P*, R_{s+g}, R_sw) e Rendimento (eta_rot)
+# SEZIONE 4: Bilancio Energetico (R_P*, R_{s+g}, R_sw, R_exp, R_in_sil)
 # =============================================================================
 
 # --- Sottosezione 4.1: Perdite energetiche di profilo e regola di Simpson 1/3 ---
@@ -384,27 +390,71 @@ def compute_residual_swirl_loss(
     return float(r_sw)
 
 
-# --- Sottosezione 4.4: Calcolo del rendimento completo del rotore eta_rot ---
+# --- Sottosezione 4.4: Perdita specifica per espansione del getto (Borda-Carnot) ---
+def compute_jet_expansion_loss(
+    c_m: float,
+    outlet_velocity: float,
+) -> float:
+    """
+    Calcola la perdita specifica per espansione brusca di Borda-Carnot [J/kg]
+    dalla sezione anulare del rotore (velocità meridiana c_m) alla sezione
+    circolare completa del condotto di scarico (velocità V_out):
+        R_exp = 0.5 * (c_m - V_out)^2
+    Riferimenti: Idelchik (2007), Cap. 4; Wallis (1983), Cap. 9.
+    """
+    if c_m < 0.0 or outlet_velocity < 0.0:
+        raise ValueError(
+            f"Velocità non fisiche per perdita di espansione: c_m={c_m}, V_out={outlet_velocity}"
+        )
+    return float(0.5 * (c_m - outlet_velocity) ** 2)
+
+
+# --- Sottosezione 4.5: Perdite di imbocco, reti di protezione e silenziatori ---
+def compute_inlet_silencer_loss(
+    outlet_velocity: float,
+    zeta_inlet_silencer: float,
+) -> float:
+    """
+    Calcola la perdita energetica specifica dovuta al boccaglio di aspirazione,
+    alle reti di protezione (in/out) e ai silenziatori cilindrici dissipativi [J/kg],
+    riferita all'energia cinetica nella sezione circolare piena del condotto:
+        R_in_sil = zeta_in_sil * 0.5 * V_out^2
+    Riferimenti: Idelchik (2007), Diagr. 3-4 e 8-6; ASHRAE Handbook; Bleier (1998).
+    """
+    if outlet_velocity < 0.0:
+        raise ValueError(f"Velocità di uscita non fisica: V_out={outlet_velocity}")
+    if not math.isfinite(zeta_inlet_silencer) or zeta_inlet_silencer < 0.0:
+        raise ValueError(
+            f"Coefficiente zeta_inlet_silencer non valido: {zeta_inlet_silencer}"
+        )
+    return float(zeta_inlet_silencer * 0.5 * (outlet_velocity**2))
+
+
+# --- Sottosezione 4.6: Calcolo dei rendimenti eta_blade ed eta_rot ---
 def calculate_rotor_efficiency(
     y_results: Mapping[str, float],
     triangles: dict[str, dict[str, float]],
     chord: float,
     r_tip: float,
     r_hub: float,
+    outlet_velocity: float,
     config: Mapping[str, Any],
 ) -> RotorEnergyAndEfficiencyResult:
     """
-    Calcola le perdite specifiche R_P*, R_{s+g}, R_sw, il lavoro di Eulero L
-    e il rendimento fluido complessivo del rotore eta_rot (comprensivo di tutte
-    le perdite, incluse quelle per swirl residuo, su cui effettuare l'iterazione).
+    Calcola tutte le perdite specifiche (R_P*, R_{s+g}, R_sw, R_exp, R_in_sil),
+    il lavoro di Eulero L, il rendimento aerodinamico della sola schiera (eta_blade)
+    e il rendimento fluidodinamico complessivo dell'unità intubata (eta_rot) su cui
+    chiudere il ciclo iterativo.
     """
     rho = float(config["air_density"])
     mu = float(config["dynamic_viscosity"])
+    zeta_in_sil = float(config["inlet_silencer_loss_coeff"])
 
     w1_h = float(triangles["Hub"]["w1"])
     w1_m = float(triangles["Mean"]["w1"])
     w1_t = float(triangles["Tip"]["w1"])
 
+    c_m = float(triangles["Mean"]["c_m"])
     u_mean = float(triangles["Mean"]["U"])
     c_theta2_mean = float(triangles["Mean"]["c_theta2"])
 
@@ -429,13 +479,20 @@ def calculate_rotor_efficiency(
     # 4. Perdita per swirl residuo allo scarico R_sw
     r_sw = compute_residual_swirl_loss(triangles, r_tip, r_hub)
 
-    # 5. Lavoro di Eulero L = U_mean * c_theta2_mean [J/kg]
+    # 5. Perdita per espansione dalla sezione anulare al condotto circolare R_exp
+    r_exp = compute_jet_expansion_loss(c_m, outlet_velocity)
+
+    # 6. Perdite di imbocco, reti di protezione e silenziatori R_in_sil
+    r_in_sil = compute_inlet_silencer_loss(outlet_velocity, zeta_in_sil)
+
+    # 7. Lavoro di Eulero L = U_mean * c_theta2_mean [J/kg]
     l_euler = u_mean * c_theta2_mean
     if l_euler <= 0.0:
         raise ValueError(f"Lavoro di Eulero non valido: {l_euler:.2f} J/kg")
 
-    # 6. Somma di tutte le perdite e rendimento del rotore eta_rot
-    r_total = r_p_star + r_sg + r_sw
+    # 8. Rendimento della sola schiera palare vs rendimento fluido dell'unità completa
+    eta_blade = 1.0 - ((r_p_star + r_sg) / l_euler)
+    r_total = r_p_star + r_sg + r_sw + r_exp + r_in_sil
     eta_rot = 1.0 - (r_total / l_euler)
 
     return {
@@ -448,8 +505,11 @@ def calculate_rotor_efficiency(
         "R_P_star": r_p_star,
         "R_sg": r_sg,
         "R_sw": r_sw,
+        "R_exp": r_exp,
+        "R_in_sil": r_in_sil,
         "R_total": r_total,
         "L_euler": l_euler,
+        "eta_blade": float(eta_blade),
         "eta_rot": float(eta_rot),
     }
 
@@ -468,7 +528,7 @@ def compute_rotor_losses_and_efficiency(
     Punto di ingresso unico del modulo losses.py. Esegue in sequenza:
       1. Calcolo D(r) e verifica D <= config['airfoil']['D_max'] su Hub, Mean e Tip
       2. Calcolo coefficienti adimensionali di perdita Y_P(r) e Y_{s+g}
-      3. Calcolo perdite energetiche R_P*, R_{s+g}, R_sw e rendimento eta_rot
+      3. Calcolo perdite energetiche (R_P*, R_{s+g}, R_sw, R_exp, R_in_sil) e rendimenti
     """
     geom = geometry if geometry is not None else design
     d_tip = float(geom.get("tip_diameter", geom.get("D_tip_m", 0.0)))
@@ -493,13 +553,25 @@ def compute_rotor_losses_and_efficiency(
         s_mean = (2.0 * math.pi * r_mean) / int(aero_design["Z"])
         chord = float(aero_design["sigma_eff"]) * s_mean
 
-    # 3. Perdite energetiche (R_P*, R_{s+g}, R_sw) e rendimento eta_rot
+    # Recupero velocità di uscita al condotto circolare (passata dal main o via continuità)
+    if "outlet_velocity" in design and design["outlet_velocity"] is not None:
+        outlet_velocity = float(design["outlet_velocity"])
+    else:
+        c_m_mean = float(triangles["Mean"]["c_m"])
+        tip_clearance_ratio = float(config["tip_clearance_ratio"])
+        d_duct = 2.0 * r_tip * (1.0 + 2.0 * tip_clearance_ratio)
+        a_annulus = math.pi * (r_tip**2 - r_hub**2)
+        a_out = math.pi * (d_duct / 2.0) ** 2
+        outlet_velocity = c_m_mean * (a_annulus / a_out)
+
+    # 3. Perdite energetiche e rendimenti
     eff_results = calculate_rotor_efficiency(
         y_results=y_results,
         triangles=triangles,
         chord=chord,
         r_tip=r_tip,
         r_hub=r_hub,
+        outlet_velocity=outlet_velocity,
         config=config,
     )
 
